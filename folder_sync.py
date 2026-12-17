@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Vergleicht zwei Ordner (inkl. Unterordner) und gleicht sie auf Wunsch an.
 
-Beispiele:
+Laeuft direkt in Spyder (F5) mit den Einstellungen im KONFIGURATION-Block unten,
+oder klassisch per Kommandozeile, z.B.:
     python folder_sync.py /pfad/quelle /pfad/ziel            # nur Vergleich (Trockenlauf)
     python folder_sync.py quelle ziel --apply                # Unterschiede angleichen
     python folder_sync.py quelle ziel --apply --delete       # Ziel exakt an Quelle anpassen (Spiegel)
@@ -15,6 +16,17 @@ import os
 import shutil
 import sys
 from pathlib import Path
+
+# =========================================================================
+# KONFIGURATION für Spyder (F5) — hier deine Pfade eintragen:
+# =========================================================================
+QUELLE = r"C:\Users\DeinName\Quellordner"   # Referenz-Ordner (bleibt unverändert)
+ZIEL = r"D:\Backup\Zielordner"              # wird an QUELLE angeglichen
+
+APPLY = False   # True = Änderungen wirklich durchführen (False = nur Vorschau)
+DELETE = False  # True = Dateien/Ordner, die nur im ZIEL existieren, löschen (Spiegel-Modus)
+HASH = False    # True = Inhalt per SHA-256 vergleichen statt über Größe + Änderungszeit
+IGNORE = []     # z.B. ["*.pyc", ".git", "Thumbs.db"]
 
 
 def iter_files(root: Path, ignore):
@@ -58,31 +70,40 @@ def sha256(path: Path) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Zwei Ordner inkl. Unterordner vergleichen und bei Bedarf angleichen."
-    )
-    parser.add_argument("quelle", type=Path, help="Quellordner (Referenz)")
-    parser.add_argument("ziel", type=Path, help="Zielordner (wird angeglichen)")
-    parser.add_argument("--apply", action="store_true",
-                        help="Aenderungen wirklich durchfuehren (ohne dieses Flag: nur Vorschau)")
-    parser.add_argument("--delete", action="store_true",
-                        help="Dateien/Ordner, die nur im Ziel existieren, loeschen (Spiegel-Modus)")
-    parser.add_argument("--hash", action="store_true",
-                        help="Inhalte per SHA-256 vergleichen statt ueber Groesse und Aenderungszeit")
-    parser.add_argument("--ignore", nargs="*", default=[],
-                        help="Muster zum Ausblenden, z.B. --ignore '*.pyc' '.git'")
-    args = parser.parse_args()
-
-    src, dst = args.quelle, args.ziel
+    if len(sys.argv) > 1:
+        parser = argparse.ArgumentParser(
+            description="Zwei Ordner inkl. Unterordner vergleichen und bei Bedarf angleichen."
+        )
+        parser.add_argument("quelle", type=Path, help="Quellordner (Referenz)")
+        parser.add_argument("ziel", type=Path, help="Zielordner (wird angeglichen)")
+        parser.add_argument("--apply", action="store_true",
+                            help="Aenderungen wirklich durchfuehren (ohne dieses Flag: nur Vorschau)")
+        parser.add_argument("--delete", action="store_true",
+                            help="Dateien/Ordner, die nur im Ziel existieren, loeschen (Spiegel-Modus)")
+        parser.add_argument("--hash", action="store_true",
+                            help="Inhalte per SHA-256 vergleichen statt ueber Groesse und Aenderungszeit")
+        parser.add_argument("--ignore", nargs="*", default=[],
+                            help="Muster zum Ausblenden, z.B. --ignore '*.pyc' '.git'")
+        args = parser.parse_args()
+        src, dst = args.quelle, args.ziel
+        apply_changes, delete_extra, use_hash = args.apply, args.delete, args.hash
+        ignore_patterns = args.ignore
+    else:
+        src, dst = Path(QUELLE), Path(ZIEL)
+        apply_changes, delete_extra, use_hash = APPLY, DELETE, HASH
+        ignore_patterns = list(IGNORE)
+        print("Keine Argumente uebergeben — verwende die KONFIGURATION am Dateianfang.\n")
     if not src.is_dir():
-        sys.exit(f"Fehler: Quellordner nicht gefunden: {src}")
-    if args.apply and not dst.is_dir():
+        print(f"Fehler: Quellordner nicht gefunden: {src}")
+        return
+    if apply_changes and not dst.is_dir():
         print(f"Zielordner fehlt und wird angelegt: {dst}")
         dst.mkdir(parents=True)
     elif not dst.is_dir():
-        sys.exit(f"Fehler: Zielordner nicht gefunden: {dst}")
+        print(f"Fehler: Zielordner nicht gefunden: {dst}")
+        return
 
-    ignore = make_ignore(args.ignore)
+    ignore = make_ignore(ignore_patterns)
     src_files = iter_files(src, ignore)
     dst_files = iter_files(dst, ignore)
 
@@ -91,7 +112,7 @@ def main():
         dp = dst_files.get(rel)
         if dp is None:
             to_copy.append(rel)
-        elif files_differ(sp, dp, args.hash):
+        elif files_differ(sp, dp, use_hash):
             changed.append(rel)
         else:
             ok.append(rel)
@@ -108,7 +129,7 @@ def main():
     print(f"  identische Dateien : {len(ok)}")
     print(f"  neue in Quelle     : {len(to_copy)}")
     print(f"  geaenderte         : {len(changed)}")
-    print(f"  nur im Ziel        : {len(only_dst)}{' (wird geloescht)' if args.apply and args.delete else ''}")
+    print(f"  nur im Ziel        : {len(only_dst)}{' (wird geloescht)' if apply_changes and delete_extra else ''}")
     for rel in to_copy:
         print(f"  [neu]      {rel}")
     for rel in changed:
@@ -118,8 +139,8 @@ def main():
     for rel in extra_dirs:
         print(f"  [nur Ziel] {rel}/")
 
-    if not args.apply:
-        print("\nTrockenlauf: es wurde nichts geaendert. Mit --apply ausfuehren.")
+    if not apply_changes:
+        print("\nTrockenlauf: es wurde nichts geaendert. Fuer echtes Angleichen APPLY = True setzen (bzw. --apply).")
         return
 
     for rel in to_copy + changed:
@@ -127,7 +148,7 @@ def main():
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src / rel, target)
         print(f"  kopiert: {rel}")
-    if args.delete:
+    if delete_extra:
         for rel in only_dst:
             (dst / rel).unlink()
             print(f"  geloescht: {rel}")
